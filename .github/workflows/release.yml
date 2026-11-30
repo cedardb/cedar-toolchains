@@ -30,6 +30,14 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - name: Build
         run: docker buildx build --output type=local,dest=out .
+      # Kept briefly, so a build that is not reproducible can be compared with a local one
+      - name: Upload the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain
+          path: out/*.tar.zst
+          retention-days: 7
+          compression-level: 0
       - name: Check the archive hash
         if: inputs.expected_sha256 != ''
         run: |
