@@ -1,0 +1,53 @@
+name: Release toolchain
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. gcc-16.2.0-debian12-r1"
+        required: true
+      expected_sha256:
+        description: "Optional: fail unless the archive has this sha256 (the build is reproducible)"
+        required: false
+      runner_label:
+        description: "Size of the self-hosted runner"
+        type: choice
+        options: [xlarge, large]
+        default: xlarge
+
+permissions:
+  contents: write
+
+# This public repository builds on CedarDB's self-hosted runners. Never add pull_request or push triggers: they would
+# let forks run code on those machines. Only maintainers can dispatch this workflow.
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'cedardb/cedar-toolchains'
+    runs-on: [self-hosted, linux, x64, "${{ inputs.runner_label }}"]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        run: docker buildx build --output type=local,dest=out .
+      - name: Check the archive hash
+        if: inputs.expected_sha256 != ''
+        run: |
+          cd out
+          echo "${{ inputs.expected_sha256 }}  $(ls *.tar.zst)" | sha256sum -c
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          cat SHA256SUMS
+          (cd sources && find . -type f | sort | xargs sha256sum) > SOURCES.SHA256SUMS
+          gh release create "${{ inputs.tag }}" --title "${{ inputs.tag }}" --notes-file - \
+            *.tar.zst SHA256SUMS SOURCES.SHA256SUMS sources/*.tar.* sources/prerequisites/* sources/debian/* <<EOF
+          GCC toolchain with a Debian 12 (glibc 2.36) sysroot, built from $(git -C .. rev-parse HEAD).
+
+          $(cat SHA256SUMS)
+
+          The source of everything in the archive is attached: GCC with GMP, MPFR, MPC, isl, and gettext, binutils, mold,
+          and the Debian source packages of the sysroot (glibc, libxcrypt, linux).
+          EOF
