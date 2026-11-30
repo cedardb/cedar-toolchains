@@ -78,12 +78,14 @@ ARG BINUTILS_VERSION=2.40
 ARG GCC_VERSION=16.2.0
 ARG MOLD_VERSION=2.42.1
 
-# binutils first, so GCC's configure picks it up from the prefix; libbfd is linked in statically
+# binutils first, so GCC's configure picks it up from the prefix; libbfd is linked in statically. Deterministic
+# archives keep build times out of every .a GCC makes, including the libbackend.a that cc1's checksum covers.
 RUN --mount=type=bind,from=downloads,source=/sources,target=/sources \
     tar -xf "/sources/binutils-$BINUTILS_VERSION.tar.xz" && \
     mkdir binutils-build && cd binutils-build && \
     "../binutils-$BINUTILS_VERSION/configure" --prefix="$PREFIX" --disable-shared --disable-nls --disable-werror \
-        --disable-gprofng --disable-gdb --disable-sim --enable-plugins --enable-gold=no && \
+        --disable-gprofng --disable-gdb --disable-sim --enable-plugins --enable-gold=no \
+        --enable-deterministic-archives && \
     make -j "$(nproc)" && \
     make install-strip && \
     cd .. && rm -rf "binutils-$BINUTILS_VERSION" binutils-build
@@ -105,6 +107,9 @@ RUN --mount=type=bind,from=downloads,source=/sources,target=/sources \
     install -m 755 "mold-$MOLD_VERSION-x86_64-linux/bin/mold" "$PREFIX/bin/mold" && \
     ln -s ../../bin/mold "$PREFIX/$(gcc -dumpmachine)/bin/ld.mold" && \
     rm -rf "mold-$MOLD_VERSION-x86_64-linux"
+
+# binutils' own libraries were archived before its deterministic ar existed; rewriting keeps the members unchanged
+RUN find "$PREFIX" -name '*.a' -exec objcopy --enable-deterministic-archives {} \;
 
 #---------------------------------------------------------------------------
 # The Debian 12 sysroot: glibc 2.36 and Linux 6.1 UAPI headers
