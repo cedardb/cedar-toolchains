@@ -57,11 +57,8 @@ RUN wget -q "https://ftp.fu-berlin.de/unix/languages/gcc/releases/gcc-$GCC_VERSI
     cd .. && rm -rf "gcc-$GCC_VERSION"
 
 ARG MOLD_VERSION=2.42.1
-ARG MOLD_HASH="6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855"
 ARG MOLD_SOURCE_HASH="0580221bfdad7148ceeafd0ad3c1c7b3ca9e66b45950405230cc3f81a205c816"
-RUN wget -q "https://github.com/rui314/mold/releases/download/v$MOLD_VERSION/mold-$MOLD_VERSION-x86_64-linux.tar.gz" && \
-    echo "$MOLD_HASH  mold-$MOLD_VERSION-x86_64-linux.tar.gz" | sha256sum -c && \
-    wget -q -O "mold-$MOLD_VERSION.tar.gz" "https://github.com/rui314/mold/archive/refs/tags/v$MOLD_VERSION.tar.gz" && \
+RUN wget -q -O "mold-$MOLD_VERSION.tar.gz" "https://github.com/rui314/mold/archive/refs/tags/v$MOLD_VERSION.tar.gz" && \
     echo "$MOLD_SOURCE_HASH  mold-$MOLD_VERSION.tar.gz" | sha256sum -c
 
 #---------------------------------------------------------------------------
@@ -70,7 +67,7 @@ RUN wget -q "https://github.com/rui314/mold/releases/download/v$MOLD_VERSION/mol
 FROM debian AS compiler
 RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends \
-        bison bzip2 file flex g++ make perl texinfo xz-utils zstd \
+        bison bzip2 cmake file flex g++ make perl texinfo xz-utils zstd \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 ARG PREFIX=/opt/toolchain
 ENV PATH="${PREFIX}/bin:${PATH}"
@@ -101,12 +98,21 @@ RUN --mount=type=bind,from=downloads,source=/sources,target=/sources \
     make install-strip && \
     cd .. && rm -rf "gcc-$GCC_VERSION" gcc-build
 
-# gcc finds ld.mold in its tooldir
+# mold from source with the new GCC, so it loads only glibc from the host (upstream's binary also needs libatomic and
+# libgcc_s). Not fully static, as mold dlopens GCC's LTO plugin. The bundled mimalloc links libatomic whenever it
+# exists, so point it at the archive. gcc finds ld.mold in its tooldir.
 RUN --mount=type=bind,from=downloads,source=/sources,target=/sources \
-    tar -xzf "/sources/mold-$MOLD_VERSION-x86_64-linux.tar.gz" && \
-    install -m 755 "mold-$MOLD_VERSION-x86_64-linux/bin/mold" "$PREFIX/bin/mold" && \
+    tar -xzf "/sources/mold-$MOLD_VERSION.tar.gz" && \
+    cmake -S "mold-$MOLD_VERSION" -B mold-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc \
+        -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static-libgcc -DMOLD_MOSTLY_STATIC=ON \
+        -Dmi_has_libatomic=OFF -DMI_LIBPATH_atomic="$PREFIX/lib64/libatomic.a" && \
+    cmake --build mold-build -j "$(nproc)" && \
+    install -m 755 -s mold-build/mold "$PREFIX/bin/mold" && \
     ln -s ../../bin/mold "$PREFIX/$(gcc -dumpmachine)/bin/ld.mold" && \
-    rm -rf "mold-$MOLD_VERSION-x86_64-linux"
+    if readelf -d "$PREFIX/bin/mold" | grep NEEDED | grep -v -E '\[(libc|libm|ld-linux-x86-64)\.so'; then \
+        echo "mold needs more than glibc" >&2; exit 1; \
+    fi && \
+    rm -rf "mold-$MOLD_VERSION" mold-build
 
 # binutils' own libraries were archived before its deterministic ar existed; rewriting keeps the members unchanged
 RUN find "$PREFIX" -name '*.a' -exec objcopy --enable-deterministic-archives {} \;
